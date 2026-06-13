@@ -1,0 +1,43 @@
+/**
+ * For more details on how to configure Wrangler, refer to:
+ * https://developers.cloudflare.com/workers/wrangler/configuration/
+ */
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "otlp-payload-logger",
+	"main": "src/index.ts",
+	"compatibility_date": "2025-09-27",
+	"compatibility_flags": ["nodejs_compat"],
+	"observability": {
+		"enabled": true,
+		"traces": {
+			"enabled": true,
+		},
+	},
+	/**
+	 * Durable Object that stores received payloads in its embedded SQLite DB.
+	 * A single global instance is used (low volume).
+	 */
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "PAYLOAD_STORE",
+				"class_name": "PayloadStore",
+			},
+		],
+	},
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": ["PayloadStore"],
+		},
+	],
+	/**
+	 * Retention controls (optional). Payloads are pruned by both a hard row cap
+	 * and an age-based sweep.
+	 */
+	"vars": {
+		"PAYLOAD_MAX_COUNT": "5000",
+		"PAYLOAD_RETENTION_HOURS": "168",
+	},
+}
