@@ -108,14 +108,19 @@ export function buildMetadata(
   size: number,
   validationError?: string,
 ): PayloadMetadata {
+  // Payloads that failed to parse (malformed JSON, bad protobuf, empty body,
+  // decompression errors) arrive here as `null` or a non-object. Guard against
+  // that so metadata extraction never throws — the request should still succeed
+  // (200) with the error recorded in `validationError`.
+  const isObject = typeof payload === 'object' && payload !== null;
   const otlpPayload = payload as OtlpPayload;
   return {
     id,
     type,
     receivedAt,
     size,
-    serviceName: extractServiceNameFromPayload(otlpPayload, type),
-    itemCount: countItems(otlpPayload, type),
+    serviceName: isObject ? extractServiceNameFromPayload(otlpPayload, type) : undefined,
+    itemCount: isObject ? countItems(otlpPayload, type) : 0,
     validationError,
   };
 }

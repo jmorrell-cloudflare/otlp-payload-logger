@@ -93,8 +93,14 @@ async function decompressBody(request: Request): Promise<{ data: ArrayBuffer; er
   }
 
   try {
-    const decompressed = request.body.pipeThrough(new DecompressionStream(encoding));
-    return { data: await new Response(decompressed).arrayBuffer() };
+    // Pipe explicitly (instead of pipeThrough) so the pipe's rejection on
+    // corrupt/truncated input is observed here rather than surfacing as an
+    // unhandled promise rejection. The failure is reported via the read below.
+    const ds = new DecompressionStream(encoding);
+    const pipe = request.body.pipeTo(ds.writable).catch(() => {});
+    const data = await new Response(ds.readable).arrayBuffer();
+    await pipe;
+    return { data };
   } catch (e) {
     return {
       data: new ArrayBuffer(0),

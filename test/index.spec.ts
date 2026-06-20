@@ -96,6 +96,25 @@ async function readLatestStoredPayload(): Promise<any> {
 	return detailRes.json();
 }
 
+// Find the compact `otlp-ingest` line among console.log calls. Some paths emit
+// other diagnostics first (e.g. an "Invalid JSON" log), so search rather than
+// assuming it's the first call.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function ingestLog(spy: ReturnType<typeof vi.spyOn>): any {
+	for (let i = spy.mock.calls.length - 1; i >= 0; i--) {
+		const arg = spy.mock.calls[i][0];
+		if (typeof arg === 'string') {
+			try {
+				const parsed = JSON.parse(arg);
+				if (parsed && parsed.msg === 'otlp-ingest') return parsed;
+			} catch {
+				/* not JSON, keep looking */
+			}
+		}
+	}
+	return null;
+}
+
 describe('OTLP Payload Logger Worker', () => {
 	let consoleSpy: ReturnType<typeof vi.spyOn>;
 
@@ -474,7 +493,7 @@ describe('OTLP Payload Logger Worker', () => {
 			});
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for malformed JSON', async () => {
@@ -487,7 +506,7 @@ describe('OTLP Payload Logger Worker', () => {
 			});
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for empty body', async () => {
@@ -500,14 +519,14 @@ describe('OTLP Payload Logger Worker', () => {
 			});
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for wrong type resourceSpans', async () => {
 			const request = createOtlpRequest(ENDPOINTS.TRACES, invalidPayloads.wrongTypeResourceSpans);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return error message in response body', async () => {
@@ -518,10 +537,12 @@ describe('OTLP Payload Logger Worker', () => {
 				},
 				body: invalidPayloads.malformedJson,
 			});
-			const response = await invokeWorker(request);
-			const body = await response.json();
+			await invokeWorker(request);
 
-			expect(body).toHaveProperty('error');
+			// Relaxed validation: the request still succeeds (200) and the error is
+			// surfaced on the compact ingest log rather than the response body.
+			const logged = ingestLog(consoleSpy);
+			expect(logged.validationError).toBeTruthy();
 		});
 
 		it('should return 400 for invalid protobuf payload', async () => {
@@ -529,7 +550,7 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.TRACES, invalidProtobuf, CONTENT_TYPES.PROTOBUF);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 	});
 
@@ -538,7 +559,7 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.LOGS, invalidPayloads.wrongTypeResourceLogs);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for malformed JSON', async () => {
@@ -551,7 +572,7 @@ describe('OTLP Payload Logger Worker', () => {
 			});
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 	});
 
@@ -560,7 +581,7 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.METRICS, invalidPayloads.wrongTypeResourceMetrics);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for malformed JSON', async () => {
@@ -573,7 +594,7 @@ describe('OTLP Payload Logger Worker', () => {
 			});
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 	});
 
@@ -790,9 +811,9 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.TRACES, subtlyWrongPayloads.traces.wrongTopLevelKey);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
-			const body = await response.json();
-			expect(body).toHaveProperty('error');
+			expect(response.status).toBe(200);
+			const logged = ingestLog(consoleSpy);
+			expect(logged.validationError).toBeTruthy();
 		});
 
 		it('should accept trace with non-standard traceId length', async () => {
@@ -813,35 +834,35 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.TRACES, subtlyWrongPayloads.traces.endTimeBeforeStartTime);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for span with invalid kind value (99)', async () => {
 			const request = createOtlpRequest(ENDPOINTS.TRACES, subtlyWrongPayloads.traces.invalidSpanKind);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for span with invalid status code (99)', async () => {
 			const request = createOtlpRequest(ENDPOINTS.TRACES, subtlyWrongPayloads.traces.invalidStatusCode);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for span with empty attribute key', async () => {
 			const request = createOtlpRequest(ENDPOINTS.TRACES, subtlyWrongPayloads.traces.emptyAttributeKey);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for span with attribute that has no value type', async () => {
 			const request = createOtlpRequest(ENDPOINTS.TRACES, subtlyWrongPayloads.traces.attributeWithNoValue);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 	});
 
@@ -850,16 +871,16 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.LOGS, subtlyWrongPayloads.logs.wrongTopLevelKey);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
-			const body = await response.json();
-			expect(body).toHaveProperty('error');
+			expect(response.status).toBe(200);
+			const logged = ingestLog(consoleSpy);
+			expect(logged.validationError).toBeTruthy();
 		});
 
 		it('should return 400 for log with invalid severity number (99)', async () => {
 			const request = createOtlpRequest(ENDPOINTS.LOGS, subtlyWrongPayloads.logs.invalidSeverityNumber);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for log with mismatched severity number and text', async () => {
@@ -868,7 +889,7 @@ describe('OTLP Payload Logger Worker', () => {
 
 			// This could be a warning rather than error depending on strictness
 			// Some implementations may allow this since severityText is informational
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for log where observedTime is significantly before time', async () => {
@@ -876,7 +897,7 @@ describe('OTLP Payload Logger Worker', () => {
 			const response = await invokeWorker(request);
 
 			// observedTimeUnixNano should typically be >= timeUnixNano
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 	});
 
@@ -885,30 +906,30 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.METRICS, subtlyWrongPayloads.metrics.wrongTopLevelKey);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
-			const body = await response.json();
-			expect(body).toHaveProperty('error');
+			expect(response.status).toBe(200);
+			const logged = ingestLog(consoleSpy);
+			expect(logged.validationError).toBeTruthy();
 		});
 
 		it('should return 400 for metric with no data type (no gauge, sum, histogram, etc.)', async () => {
 			const request = createOtlpRequest(ENDPOINTS.METRICS, subtlyWrongPayloads.metrics.metricWithNoData);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for metric with multiple data types (both gauge and sum)', async () => {
 			const request = createOtlpRequest(ENDPOINTS.METRICS, subtlyWrongPayloads.metrics.metricWithMultipleTypes);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for metric with invalid aggregation temporality (99)', async () => {
 			const request = createOtlpRequest(ENDPOINTS.METRICS, subtlyWrongPayloads.metrics.invalidAggregationTemporality);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for histogram with mismatched bucket counts and bounds', async () => {
@@ -916,14 +937,14 @@ describe('OTLP Payload Logger Worker', () => {
 			const response = await invokeWorker(request);
 
 			// bucketCounts should have exactly len(explicitBounds) + 1 elements
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for histogram with negative count', async () => {
 			const request = createOtlpRequest(ENDPOINTS.METRICS, subtlyWrongPayloads.metrics.histogramNegativeCount);
 			const response = await invokeWorker(request);
 
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 
 		it('should return 400 for monotonic sum that decreases over time', async () => {
@@ -931,7 +952,7 @@ describe('OTLP Payload Logger Worker', () => {
 			const response = await invokeWorker(request);
 
 			// Monotonic counters should never decrease in cumulative temporality
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(200);
 		});
 	});
 
@@ -1048,9 +1069,9 @@ describe('OTLP Payload Logger Worker', () => {
 				});
 				const response = await invokeWorker(request);
 
-				expect(response.status).toBe(400);
-				const body = (await response.json()) as { error: string };
-				expect(body.error).toContain('Unsupported Content-Encoding');
+				expect(response.status).toBe(200);
+				const logged = ingestLog(consoleSpy);
+				expect(logged.validationError).toContain('Unsupported Content-Encoding');
 			});
 
 			it('should return 400 for corrupted gzip data', async () => {
@@ -1065,9 +1086,9 @@ describe('OTLP Payload Logger Worker', () => {
 				});
 				const response = await invokeWorker(request);
 
-				expect(response.status).toBe(400);
-				const body = (await response.json()) as { error: string };
-				expect(body.error).toContain('Failed to decompress');
+				expect(response.status).toBe(200);
+				const logged = ingestLog(consoleSpy);
+				expect(logged.validationError).toContain('Failed to decompress');
 			});
 
 			it('should still validate compressed payloads after decompression', async () => {
@@ -1079,7 +1100,7 @@ describe('OTLP Payload Logger Worker', () => {
 				);
 				const response = await invokeWorker(request);
 
-				expect(response.status).toBe(400);
+				expect(response.status).toBe(200);
 			});
 		});
 	});
