@@ -14,6 +14,9 @@ import {
 	ENDPOINTS,
 } from './fixtures';
 import { encodeTracePayload, encodeLogsPayload, encodeMetricsPayload } from './protobuf-helpers';
+// A committed multi-MB logs payload (~2.4 MB JSON). Base64-encoded it exceeds the
+// Durable Object SQLite ~2 MB per-value limit, so it exercises chunked storage.
+import largeLogsPayload from './large-logs-payload.json';
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
@@ -74,6 +77,23 @@ async function invokeWorker(request: Request<unknown, IncomingRequestCfPropertie
 	const response = await worker.fetch(request, env, ctx);
 	await waitOnExecutionContext(ctx);
 	return response;
+}
+
+// The ingest log no longer contains the full decoded payload (it can be many MB
+// and would be dropped by the log-line size limit), so it only carries a compact
+// summary plus a short preview. Tests that need to assert on the parsed payload
+// read the most recently stored payload back through the worker's read API.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function readLatestStoredPayload(): Promise<any> {
+	const listRes = await invokeWorker(
+		new IncomingRequest('http://localhost/api/payloads?limit=1'),
+	);
+	const list = (await listRes.json()) as Array<{ id: string }>;
+	expect(list.length).toBeGreaterThan(0);
+	const detailRes = await invokeWorker(
+		new IncomingRequest(`http://localhost/api/payloads/${list[0].id}`),
+	);
+	return detailRes.json();
 }
 
 describe('OTLP Payload Logger Worker', () => {
@@ -158,8 +178,14 @@ describe('OTLP Payload Logger Worker', () => {
 
 			expect(consoleSpy).toHaveBeenCalled();
 			const loggedData = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			expect(loggedData.payload).toHaveProperty('resourceSpans');
-			expect(loggedData.payload.resourceSpans).toHaveLength(1);
+			expect(loggedData.msg).toBe('otlp-ingest');
+			expect(loggedData.type).toBe('traces');
+			expect(loggedData.validationError).toBeNull();
+			expect(typeof loggedData.preview).toBe('string');
+
+			const stored = await readLatestStoredPayload();
+			expect(stored.payload).toHaveProperty('resourceSpans');
+			expect(stored.payload.resourceSpans).toHaveLength(1);
 		});
 
 		it('should accept minimal (empty) trace payload', async () => {
@@ -195,8 +221,11 @@ describe('OTLP Payload Logger Worker', () => {
 
 			expect(consoleSpy).toHaveBeenCalled();
 			const loggedData = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			expect(loggedData.error).toBeNull();
-			expect(loggedData.payload).toHaveProperty('resourceSpans');
+			expect(loggedData.msg).toBe('otlp-ingest');
+			expect(loggedData.validationError).toBeNull();
+
+			const stored = await readLatestStoredPayload();
+			expect(stored.payload).toHaveProperty('resourceSpans');
 		});
 
 		it('should return protobuf response when Accept header is protobuf', async () => {
@@ -231,9 +260,13 @@ describe('OTLP Payload Logger Worker', () => {
 
 			expect(consoleSpy).toHaveBeenCalled();
 			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			expect(logged.error).toBeNull();
-			expect(logged.payload).toHaveProperty('resourceLogs');
-			expect(logged.payload.resourceLogs).toHaveLength(1);
+			expect(logged.msg).toBe('otlp-ingest');
+			expect(logged.type).toBe('logs');
+			expect(logged.validationError).toBeNull();
+
+			const stored = await readLatestStoredPayload();
+			expect(stored.payload).toHaveProperty('resourceLogs');
+			expect(stored.payload.resourceLogs).toHaveLength(1);
 		});
 
 		it('should accept minimal (empty) log payload', async () => {
@@ -268,8 +301,11 @@ describe('OTLP Payload Logger Worker', () => {
 
 			expect(consoleSpy).toHaveBeenCalled();
 			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			expect(logged.error).toBeNull();
-			expect(logged.payload).toHaveProperty('resourceLogs');
+			expect(logged.msg).toBe('otlp-ingest');
+			expect(logged.validationError).toBeNull();
+
+			const stored = await readLatestStoredPayload();
+			expect(stored.payload).toHaveProperty('resourceLogs');
 		});
 	});
 
@@ -288,9 +324,13 @@ describe('OTLP Payload Logger Worker', () => {
 
 			expect(consoleSpy).toHaveBeenCalled();
 			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			expect(logged.error).toBeNull();
-			expect(logged.payload).toHaveProperty('resourceMetrics');
-			expect(logged.payload.resourceMetrics).toHaveLength(1);
+			expect(logged.msg).toBe('otlp-ingest');
+			expect(logged.type).toBe('metrics');
+			expect(logged.validationError).toBeNull();
+
+			const stored = await readLatestStoredPayload();
+			expect(stored.payload).toHaveProperty('resourceMetrics');
+			expect(stored.payload.resourceMetrics).toHaveLength(1);
 		});
 
 		it('should accept minimal (empty) metrics payload', async () => {
@@ -312,8 +352,8 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.METRICS, validMetricsPayload);
 			await invokeWorker(request);
 
-			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			const histogramMetric = logged.payload.resourceMetrics[0].scopeMetrics[0].metrics.find((m: { histogram?: unknown }) => m.histogram);
+			const stored = await readLatestStoredPayload();
+			const histogramMetric = stored.payload.resourceMetrics[0].scopeMetrics[0].metrics.find((m: { histogram?: unknown }) => m.histogram);
 			expect(histogramMetric).toBeDefined();
 			expect(histogramMetric.name).toBe('http.server.request.duration');
 		});
@@ -322,8 +362,8 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.METRICS, validMetricsPayload);
 			await invokeWorker(request);
 
-			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			const gaugeMetric = logged.payload.resourceMetrics[0].scopeMetrics[0].metrics.find((m: { gauge?: unknown }) => m.gauge);
+			const stored = await readLatestStoredPayload();
+			const gaugeMetric = stored.payload.resourceMetrics[0].scopeMetrics[0].metrics.find((m: { gauge?: unknown }) => m.gauge);
 			expect(gaugeMetric).toBeDefined();
 			expect(gaugeMetric.name).toBe('http.server.active_requests');
 		});
@@ -332,8 +372,8 @@ describe('OTLP Payload Logger Worker', () => {
 			const request = createOtlpRequest(ENDPOINTS.METRICS, validMetricsPayload);
 			await invokeWorker(request);
 
-			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			const sumMetric = logged.payload.resourceMetrics[0].scopeMetrics[0].metrics.find((m: { sum?: unknown }) => m.sum);
+			const stored = await readLatestStoredPayload();
+			const sumMetric = stored.payload.resourceMetrics[0].scopeMetrics[0].metrics.find((m: { sum?: unknown }) => m.sum);
 			expect(sumMetric).toBeDefined();
 			expect(sumMetric.name).toBe('http.server.request.count');
 		});
@@ -355,8 +395,36 @@ describe('OTLP Payload Logger Worker', () => {
 
 			expect(consoleSpy).toHaveBeenCalled();
 			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			expect(logged.error).toBeNull();
-			expect(logged.payload).toHaveProperty('resourceMetrics');
+			expect(logged.msg).toBe('otlp-ingest');
+			expect(logged.validationError).toBeNull();
+
+			const stored = await readLatestStoredPayload();
+			expect(stored.payload).toHaveProperty('resourceMetrics');
+		});
+	});
+
+	describe('Large Payloads (chunked storage)', () => {
+		it('stores and round-trips a multi-MB payload exceeding the SQLite cell limit', async () => {
+			const body = JSON.stringify(largeLogsPayload);
+			// Sanity: the base64 of this body is over the ~2 MB DO SQLite per-value
+			// limit, so storing it as a single cell would fail (SQLITE_TOOBIG).
+			expect(Math.ceil((body.length * 4) / 3)).toBeGreaterThan(2 * 1024 * 1024);
+
+			const request = createOtlpRequest(ENDPOINTS.LOGS, largeLogsPayload);
+			const response = await invokeWorker(request);
+			expect(response.status).toBe(200);
+
+			const expectedCount = largeLogsPayload.resourceLogs[0].scopeLogs[0].logRecords.length;
+
+			// The compact ingest log reports the right item count...
+			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
+			expect(logged.msg).toBe('otlp-ingest');
+			expect(logged.itemCount).toBe(expectedCount);
+
+			// ...and the payload reassembles byte-for-byte from its chunks.
+			const stored = await readLatestStoredPayload();
+			expect(stored.itemCount).toBe(expectedCount);
+			expect(stored.payload.resourceLogs[0].scopeLogs[0].logRecords).toHaveLength(expectedCount);
 		});
 	});
 
@@ -528,8 +596,8 @@ describe('OTLP Payload Logger Worker', () => {
 
 			expect(response.status).toBe(200);
 
-			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			expect(logged.payload.resourceSpans).toHaveLength(2);
+			const stored = await readLatestStoredPayload();
+			expect(stored.payload.resourceSpans).toHaveLength(2);
 		});
 
 		it('should handle multiple scope spans', async () => {
@@ -553,8 +621,8 @@ describe('OTLP Payload Logger Worker', () => {
 
 			expect(response.status).toBe(200);
 
-			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			expect(logged.payload.resourceSpans[0].scopeSpans).toHaveLength(2);
+			const stored = await readLatestStoredPayload();
+			expect(stored.payload.resourceSpans[0].scopeSpans).toHaveLength(2);
 		});
 
 		it('should handle spans with all attribute types', async () => {
@@ -678,8 +746,8 @@ describe('OTLP Payload Logger Worker', () => {
 
 			expect(response.status).toBe(200);
 
-			const logged = JSON.parse(consoleSpy.mock.calls[0][0] as string);
-			expect(logged.payload.resourceSpans[0].scopeSpans[0].spans[0].name).toContain('\u4e2d\u6587');
+			const stored = await readLatestStoredPayload();
+			expect(stored.payload.resourceSpans[0].scopeSpans[0].spans[0].name).toContain('\u4e2d\u6587');
 		});
 
 		it('should handle null values in optional fields', async () => {

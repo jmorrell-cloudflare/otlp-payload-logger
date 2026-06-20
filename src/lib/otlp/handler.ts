@@ -58,7 +58,24 @@ export async function handleOtlpRequest(
   const receivedAt = new Date().toISOString();
   const size = raw ? raw.byteLength : 0;
   const metadata = buildMetadata(payload, endpointType, id, receivedAt, size, validationError);
-  console.log(JSON.stringify({ error: validationError ?? null, payload, metadata }));
+  // Compact ingest log. Do NOT log the full decoded `payload`: it can be many MB,
+  // which exceeds the Workers per-log-line size limit and gets dropped entirely —
+  // making the whole ingest path invisible in observability. Log a summary plus a
+  // short preview (first 500 chars, taken from the raw bytes so we never stringify
+  // a multi-MB payload just to truncate it).
+  const preview = raw ? new TextDecoder().decode(raw.subarray(0, 500)) : '';
+  console.log(
+    JSON.stringify({
+      msg: 'otlp-ingest',
+      id,
+      type: endpointType,
+      bytes: size,
+      itemCount: metadata.itemCount,
+      serviceName: metadata.serviceName ?? null,
+      validationError: validationError ?? null,
+      preview,
+    }),
+  );
 
   // Persist to the Durable Object. Storage failure must not fail the OTLP request.
   if (env.PAYLOAD_STORE && raw) {
@@ -70,7 +87,21 @@ export async function handleOtlpRequest(
       validationError,
     };
     const storePromise = storePayload(env, row).catch((e) => {
-      console.error('Failed to store payload:', e);
+      // Surface storage failures compactly. A large payload can exceed the
+      // Worker→Durable Object RPC argument limit (and/or the DO SQLite per-value
+      // limit), in which case `put(row)` rejects here. Previously this logged the
+      // raw error object, which could be dropped/lost; log a small structured line
+      // including sizes so the failure is visible alongside the 200 response.
+      console.error(
+        JSON.stringify({
+          msg: 'otlp-store-failed',
+          id,
+          type: endpointType,
+          bytes: size,
+          b64Bytes: row.payloadB64.length,
+          error: e instanceof Error ? `${e.name}: ${e.message}` : String(e),
+        }),
+      );
     });
     if (ctx?.waitUntil) {
       ctx.waitUntil(storePromise);
